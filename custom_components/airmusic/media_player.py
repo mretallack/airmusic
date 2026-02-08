@@ -61,7 +61,7 @@ from homeassistant.util import Throttle
 from .const import DOMAIN, CONF_HOST, CONF_NAME
 
 # VERSION
-VERSION = '1.7'
+VERSION = '1.10'  # Improvements from reverse engineering: PlayOP API, wakeup parameter, fallback endpoint
 
 # DEFAULTS
 DEFAULT_PORT = 8080
@@ -227,6 +227,12 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
     async def async_update(self):
         """Update device status."""
         playinfo_xml = await self.request_call('/playinfo')
+        
+        # If playinfo fails or returns INVALID_CMD, try fallback endpoint
+        if not playinfo_xml or 'INVALID_CMD' in playinfo_xml:
+            _LOGGER.debug("Airmusic: /playinfo failed, trying /background_play_status fallback")
+            playinfo_xml = await self.request_call('/background_play_status')
+            
         if not playinfo_xml:
             _LOGGER.warning("Airmusic: No response from device")
             return
@@ -237,8 +243,12 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
         if soup.result:
             pwstate = soup.result.renderContents().decode('UTF8')
             self._update_power_state(pwstate)
+        elif soup.sid:
+            # background_play_status returns sid directly, not in result tag
+            sid = soup.sid.renderContents().decode('UTF8')
+            self._update_power_state(f'<sid>{sid}</sid>')
         else:
-            _LOGGER.warning("Airmusic: No result element in response")
+            _LOGGER.warning("Airmusic: No result or sid element in response")
             return
 
         # If powered on, update other information from same response
@@ -545,7 +555,8 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
 # SET - Media Play/pause
     async def async_media_play_pause(self):
         """Play pause media player."""
-        await self.request_call('/Sendkey?key=29')
+        # Use PlayOP API command instead of IR key simulation for better reliability
+        await self.request_call('/PlayOP?cmd=PlayPause')
 
 # SET - Media Play
     async def async_media_play(self):
@@ -553,7 +564,8 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
         if self._is_local_playback and self.upnp_service:
             await self.upnp_service.play()
         else:
-            await self.request_call('/Sendkey?key=29')
+            # Use PlayOP API command instead of IR key simulation
+            await self.request_call('/PlayOP?cmd=PlayPause')
 
 # SET - Media Pause
     async def async_media_pause(self):
@@ -561,7 +573,8 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
         if self._is_local_playback and self.upnp_service:
             await self.upnp_service.pause()
         else:
-            await self.request_call('/Sendkey?key=29')
+            # Use PlayOP API command instead of IR key simulation
+            await self.request_call('/PlayOP?cmd=PlayPause')
 
 # SET - Media Stop
     async def async_media_stop(self):
@@ -574,7 +587,8 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
 # SET - Turn on
     async def async_turn_on(self):
         """Turn the media player on."""
-        await self.request_call('/Sendkey?key=7')
+        # Add wakeup parameter for more reliable power on
+        await self.request_call('/Sendkey?key=7&wakeup=1')
 
 # SET - Turn off
     async def async_turn_off(self):
