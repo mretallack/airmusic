@@ -75,6 +75,7 @@ DEFAULT_IMAGE = 'logo'
 # Return cached results if last scan was less then this time ago.
 MIN_TIME_BETWEEN_SCANS = timedelta(seconds=8)
 MIN_TIME_BETWEEN_FORCED_SCANS = timedelta(seconds=5)
+MIN_TIME_BETWEEN_SOURCE_SCANS = timedelta(minutes=20)  # Retry loading sources every 20 minutes
 
 SUPPORT_AIRMUSIC = (
     MediaPlayerEntityFeature.VOLUME_SET
@@ -189,16 +190,27 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
             _LOGGER.warning("No matching UPnP device found for %s", self._name)
       
     # Load favorite radio stations
+    @Throttle(MIN_TIME_BETWEEN_SOURCE_SCANS)
     async def load_sources(self):
         """Initialize the Airmusic device loading the sources."""
         list_xml = await self.request_call('/list?id=75&start=1&count=20')
+        
+        if not list_xml or 'INVALID_CMD' in list_xml:
+            _LOGGER.warning("Airmusic: Failed to load sources - API returned INVALID_CMD or no response")
+            return
+            
         soup = BeautifulSoup(list_xml, features="xml")
     
         src_names = [src_name.string for src_name in soup.find_all('name')]
         sources = [src_reference.string for src_reference in soup.find_all('id')]
-    
-        self._source_names = src_names
-        self._sources = dict(zip(src_names, sources))
+        
+        if src_names and sources:
+            self._source_names = src_names
+            self._sources = dict(zip(src_names, sources))
+            _LOGGER.info("Airmusic: Loaded %d sources", len(src_names))
+        else:
+            _LOGGER.warning("Airmusic: No sources found in response")
+        
         self._is_local_playback = False
 
     async def get_sources_reference(self):
@@ -226,6 +238,10 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
     @Throttle(MIN_TIME_BETWEEN_SCANS)
     async def async_update(self):
         """Update device status."""
+        # Periodically retry loading sources if they're empty
+        if not self._source_names:
+            await self.load_sources()
+        
         playinfo_xml = await self.request_call('/playinfo')
         
         # If playinfo fails or returns INVALID_CMD, try fallback endpoint
