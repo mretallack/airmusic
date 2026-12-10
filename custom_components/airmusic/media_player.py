@@ -70,6 +70,12 @@ SUPPORT_AIRMUSIC = (
 
 MAX_VOLUME = 30
 
+# The radio's firmware can drop its own API session. It then answers
+# INVALID_CMD to everything but volume and status, so the station list and
+# channel changes stop working until /init is sent again. Rate limit the
+# recovery so a radio that stays broken is not hammered with /init.
+INIT_RECOVERY_INTERVAL = 30
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities):
     """Set up Airmusic media player from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -354,9 +360,16 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
             return
         # INVALID_CMD does not prove a lost session: affected firmware
         # reports it while audio is playing. Prefer the read-only endpoint.
-        if soup is None or soup.find('sid') is None:
-            await self._update_from_background()
-            return
+        if soup.find('sid') is None:
+            # It can also mean the firmware dropped its session, which then
+            # rejects the station list and channel changes too. Restore the
+            # session and retry once before falling back.
+            if await self._recover_session():
+                xml = await self.request_call('/playinfo')
+                soup = self._parse_response(xml)
+            if soup is None or soup.find('sid') is None:
+                await self._update_from_background()
+                return
         self._attr_available = True
         self._update_power_state(xml)
         if self._pwstate in ['playing', 'idle', 'buffering', 'paused']:
@@ -369,7 +382,26 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
     async def _retry_sources(self):
         if not self._sources and time.monotonic() - self._last_sources_time >= 60:
             self._last_sources_time = time.monotonic()
+            # A dropped session refuses /list too, which leaves the source
+            # list empty. Restore the session before asking again.
+            await self._recover_session()
             await self.load_sources()
+
+    async def _recover_session(self):
+        """Send /init to restore an API session the firmware has dropped.
+
+        Returns True when /init answered. Rate limited, so a radio that stays
+        broken is not hammered with /init, and a healthy radio never gets one.
+        """
+        if time.monotonic() - self._last_init_time < INIT_RECOVERY_INTERVAL:
+            return False
+        _LOGGER.debug(
+            "Airmusic: API is not answering, sending /init to restore the session")
+        restored = await self._radio_init()
+        if restored:
+            # Let the next refresh load the station list straight away.
+            self._last_sources_time = 0
+        return restored
 
     async def _radio_init(self):
         """Restore API session and read the current station name."""
