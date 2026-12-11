@@ -75,7 +75,7 @@ The Internet radios need to have static IP set up.
 
   - At first installation the radio will receive init command, it may not work at first, try to turn on or off the radio and restart Home Assistant.
   - Do not use at the same time this integration and the AirMusic app or any other form of connecting to the radio via internet, it may cause the radio to freeze.
-  - If the radio stops showing its station list or changing channel, its firmware has dropped the API session and answers INVALID_CMD to everything but volume. The integration sends /init to restore the session; a power cycle clears it as well.
+  - If the radio stops showing its station list or changing channel, its firmware has dropped the API session and answers INVALID_CMD to everything but volume. The integration sends /init to restore the session; a power cycle clears it as well. It only does this once the read-only status call fails as well, so a radio that is still playing is never disturbed by a poll.
 
 
 ![1](https://github.com/DominikWrobel/airmusic/assets/89667597/c4b380e1-ffc7-4af3-84a3-8b54ec463657)
