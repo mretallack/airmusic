@@ -358,12 +358,16 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
         if soup is None:
             self._attr_available = False
             return
-        # INVALID_CMD does not prove a lost session: affected firmware
-        # reports it while audio is playing. Prefer the read-only endpoint.
         if soup.find('sid') is None:
-            # It can also mean the firmware dropped its session, which then
-            # rejects the station list and channel changes too. Restore the
-            # session and retry once before falling back.
+            # INVALID_CMD does not prove a lost session: affected firmware
+            # reports it while audio is playing. The read-only status
+            # endpoint always answers, so ask it first; a radio that is
+            # merely playing therefore never gets an /init from polling.
+            if await self._update_from_background():
+                return
+            # The read-only endpoint refused too, so the firmware really has
+            # dropped its API session (the station list and channel changes
+            # are broken as well). Restore the session and retry once.
             if await self._recover_session():
                 xml = await self.request_call('/playinfo')
                 soup = self._parse_response(xml)
@@ -390,8 +394,10 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
     async def _recover_session(self):
         """Send /init to restore an API session the firmware has dropped.
 
-        Returns True when /init answered. Rate limited, so a radio that stays
-        broken is not hammered with /init, and a healthy radio never gets one.
+        Only reached when the read-only status endpoint refuses as well, so a
+        radio that is merely playing is never re-initialised. Returns True when
+        /init answered. Rate limited, so a radio that stays broken is not
+        hammered with /init.
         """
         if time.monotonic() - self._last_init_time < INIT_RECOVERY_INTERVAL:
             return False
@@ -417,13 +423,17 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
         return 'INVALID_CMD' not in xml and 'FAIL' not in xml
 
     async def _update_from_background(self):
+        """Update from the read-only status endpoint.
+
+        Returns True when the radio answered. Callers use that to tell a
+        dropped API session (this endpoint refuses as well) from firmware
+        that reports INVALID_CMD on /playinfo while it is still playing.
+        """
         xml = await self.request_call('/background_play_status')
-        # Never initialize automatically from polling. /init can disturb
-        # playback on some firmware; failure here means unavailable.
         soup = self._parse_response(xml)
         if soup is None or soup.find('sid') is None:
             self._attr_available = False
-            return
+            return False
         self._attr_available = True
         self._update_power_state(xml)
         # On affected firmware sid=1 also represents standby. There is no
@@ -436,6 +446,7 @@ class AirmusicMediaPlayer(MediaPlayerEntity):
         else:
             self._clear_media()
         await self._retry_sources()
+        return True
 
     def _clear_media(self):
         self._selected_source = ''
